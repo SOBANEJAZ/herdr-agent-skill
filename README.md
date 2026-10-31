@@ -1,18 +1,19 @@
 # Herdr Control Skill
 
-This Codex skill lets an agent control AI-agent panes managed by the `herdr` terminal workspace manager from the command line. It can find the right agent, send it a self-contained task, inspect its status or output, and wait for it to finish.
+This skill lets an AI agent control terminal panes and AI agent sessions managed by the `herdr` terminal workspace manager from the command line.
 
 ## What it does
 
 - Lists agents and identifies them by pane, name, workspace, and state.
-- Sends focused prompts to a selected agent and confirms that it accepted them.
-- Reads an agent's output and waits for state changes.
+- Sends focused prompts to a selected agent and confirms acceptance.
+- Reads agent output and waits for state changes.
+- Spawns background runner tabs (`test-runner`) to execute test suites and builds asynchronously without blocking or focus disruption.
 
 ## Requirements
 
-- The skill is already available to your Codex agent.
+- The skill is available to your agent environment.
 - `herdr` is installed and available on your `PATH`.
-- A Herdr workspace contains one or more AI-agent panes.
+- A Herdr workspace contains one or more AI-agent or terminal panes.
 
 ## Quick start
 
@@ -22,4 +23,13 @@ List the agents available in your current Herdr workspace:
 herdr agent list
 ```
 
-Ask your Codex agent to identify the appropriate pane, send a complete prompt, and report the result. See [SKILL.md](SKILL.md) for the command workflow and prompt-safety guidance.
+Spawn an isolated background test runner:
+
+```bash
+herdr tab create --workspace wD --no-focus --label test-runner
+herdr pane run wD:pB "bun test"
+herdr pane read wD:pB
+herdr tab close wD:t7
+```
+
+See [SKILL.md](SKILL.md) for full command workflows, non-blocking execution patterns, and safety guidelines.
