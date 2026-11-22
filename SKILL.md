@@ -1,102 +1,178 @@
 ---
 name: herdr-control
-description: Control other herdr (terminal workspace manager) agents, sessions, and panes from the CLI — list agents, pick a target, submit prompts to them, read their output, wait on states, or spawn isolated non-blocking background runner panes/tabs (e.g. test-runner) for test suites and builds. Use when the user asks to message, prompt, update, or talk to another herdr agent/session/panel ("agent 5", "the antigravity chat", "herdr panel", "tell the other agent to ..."), or to inspect and manage herdr workspaces and runner panes.
+description: "Control Herdr terminal workspaces, tabs, panes, and coding agents from the CLI. Use only when the user explicitly mentions Herdr or asks for a Herdr operation: renaming the current tab, pane, or workspace; inspecting layout, panes, tabs, workspaces, or agent state; reading pane or agent logs; running commands in Herdr panes or tabs; starting, messaging, or coordinating other Herdr agents; or targeting saved --machine remotes. Do not invoke Herdr merely because a task involves arbitrary tests, builds, background commands, or delegation. Requires HERDR_ENV=1."
 ---
 
 # herdr-control
 
-herdr is a terminal workspace manager for AI coding agents (`/usr/bin/herdr`, config in `~/.config/herdr/`). Every herdr pane running an AI agent (e.g. opencode, agy) or terminal shell is addressable by CLI over a local socket — no UI access needed.
+Control the current Herdr session (`herdr` 0.9.5 CLI over its local socket API) without touching the TUI. For known single-step operations, run the command directly instead of enumerating unrelated command groups or listing agents.
 
-## 1. List agents
+## 1. Verify Herdr context
 
-`herdr agent list` prints a single JSON object. Parse it, never eyeball it:
-
-```bash
-herdr agent list | python3 -c "import json,sys; d=json.load(sys.stdin)['result']['agents']; [print(a['pane_id'], a['agent_status'], a['display_agent'], a['cwd']) for a in d]"
-```
-
-Key fields per agent: `pane_id` (e.g. `w9:pD` — this is the TARGET), `display_agent` (human-readable name), `agent_status` (`idle`/`working`/`blocked`/`done`/`unknown`), `cwd` (which workspace), `focused`, `terminal_title`.
-
-## 2. Pick the target agent
-
-- Match by `display_agent` or `cwd` (workspace) first — names are unique and stable.
-- If the user says "agent N in this workspace": filter agents by that workspace's `cwd`, then count them in list order (1-based) to find N.
-- Confirm the agent is not `blocked` before prompting — a blocked agent rejects submissions with `agent_blocked`.
-
-## 3. Submit a prompt
+Run this guard before any control command:
 
 ```bash
-herdr agent prompt <pane_id> '<TEXT>' --wait --until working --timeout 20000
+test "${HERDR_ENV:-}" = 1
 ```
 
-- Always use `--wait --until working --timeout <ms>` so you know the prompt was accepted.
-- The target agent has NO context of your session — the prompt must be self-contained.
+If the check fails, tell the user you are not running inside a Herdr-managed pane and stop. Do not inspect or control a UI-focused Herdr session from outside Herdr.
 
-Prompt content recipe:
-1. First line: the task ("Do ONLY this: ...") plus any model the user specified (e.g. "use deepseek v4 flash max").
-2. Full evaluated state as numbered facts — dates, URLs, commit hashes, decisions, env vars.
-3. Guards: which files are off-limits, what must never be committed, gitignored files, pre-existing uncommitted changes to leave alone.
-4. "Report back in your final message: <what>" — e.g. a one-line status plus the exact diff/section changed.
-
-## 4. Read results / check state
+Inside a Herdr pane, the environment exposes your launch-time handles:
 
 ```bash
-herdr agent read <pane_id>            # terminal output of the agent
-herdr agent get <pane_id>             # current agent state
-herdr agent list                      # all agents + states
-herdr agent wait <pane_id> --until idle --timeout <ms>   # block until settled
+printf '%s\n' "$HERDR_WORKSPACE_ID" "$HERDR_TAB_ID" "$HERDR_PANE_ID"
 ```
 
-## 5. Background runner panes (non-blocking test and build execution)
+- Prefer `--current` on pane commands that target the calling pane (`pane current`, `pane layout`, `pane split`).
+- Pass explicit IDs (`$HERDR_TAB_ID`, `$HERDR_WORKSPACE_ID`, `$HERDR_PANE_ID`, or IDs parsed from JSON responses). Avoid omitting targets where Herdr falls back to the UI-focused pane or active workspace, which can belong to the user or another client.
+- Inherited `HERDR_TAB_ID` and `HERDR_WORKSPACE_ID` can become stale if your pane was moved to another tab or workspace. After a move (or whenever live location matters), refresh with `herdr pane current --current`.
 
-Use isolated background runner panes for heavy test suites, compilation steps, or commands blocked by sandbox filesystem restrictions (such as read-only node_modules caches):
+## 2. Common recipes
 
-### Step 1: Create a runner tab in the target workspace
+### Rename the current tab, pane, or workspace
+
+No `agent list` is needed when renaming your own context:
 
 ```bash
-herdr tab create --workspace <workspace_id> --cwd <path> --no-focus --label test-runner
+herdr tab rename "$HERDR_TAB_ID" "Neck Labels"
+herdr pane rename "$HERDR_PANE_ID" "Runner"
+herdr workspace rename "$HERDR_WORKSPACE_ID" "Project API"
 ```
 
-- Returns JSON containing `tab_id` (e.g. `wD:t7`) and root `pane_id` (e.g. `wD:pB`).
-- `--no-focus` creates the tab in the background without stealing user window focus.
-- `--label test-runner` labels the tab visibly in the Herdr tab bar.
+If this pane may have moved since startup, read live `tab_id` / `workspace_id` from `herdr pane current --current` first.
 
-### Step 2: Run commands in the pane
+### List and disambiguate live agents
+
+Most control commands return JSON. Parse it with `python3` or `jq`:
 
 ```bash
-herdr pane run <pane_id> "<command>"
+herdr agent list | python3 -c "
+import json, sys
+for a in json.load(sys.stdin)['result']['agents']:
+    print(a['pane_id'], a.get('name') or '-', a['agent_status'], a.get('display_agent') or a.get('agent'), a['cwd'])
+"
 ```
 
-- Dispatches commands asynchronously to the host shell environment.
-- Returns immediately; does not block the agent's turn.
+Valid `<target>` values for `herdr agent ...` are strictly:
+- An explicit `pane_id` currently hosting the agent (for example `w9:pD`), or
+- A unique live agent alias (`name`, matching `[a-z][a-z0-9_-]{0,31}`, set via `agent start` or `agent rename`).
 
-### Step 3: Monitor progress and terminal output
+`display_agent` is only a display label, not a unique stable target. Bare agent-kind labels (`codex`, `claude`) and `terminal_id` values are rejected. If several agents match a user's description, disambiguate using `name`, `pane_id`, `workspace_id`, `tab_id`, `cwd`, `foreground_cwd`, `terminal_title`, or `agent read --source visible` — or ask the user. Never guess from arbitrary `cwd` matches or 1-based list order.
+
+### Prompt an existing agent and wait
 
 ```bash
-herdr pane read <pane_id>
+herdr agent prompt <target> '<PROMPT>' --wait --timeout 120000
 ```
 
-- Reads current terminal buffer, test counters, and exit codes.
-- Inspect between steps without activating GUI desktop windows.
-- Optional: wait for a completion token:
-  ```bash
-  herdr pane wait-output <pane_id> "PASS" --timeout 60000
-  ```
+- Check `herdr agent get <target>` first if state is uncertain. A `blocked` agent rejects prompts with `agent_blocked` without writing input.
+- For normal work, `--wait --timeout <ms>` is sufficient: when starting from a non-working state, Herdr waits up to 5000 ms for observed `working` or `blocked` activity, then waits for the first settled state (`idle`, `done`, or `blocked`). Do not pass `--until` just to repeat those defaults.
+- Use `--until <status>` (repeatable) only for intentional state-specific workflows:
+  - `--until working` confirms the agent started working; it does **not** wait for completion.
+  - `--until blocked` waits for an approval or question UI.
+- Always pass `--timeout <ms>`; omitting it allows an indefinite wait.
+- Never blindly retry after `timeout` or `agent_prompt_stalled`: the prompt may already have been delivered. Inspect `agent get` and `agent read` first.
 
-### Step 4: Close runner tab after completion
+**Self-contained prompt recipe** (the target agent has no context from your session):
+1. First line: the exact task (`Do ONLY this: ...`) plus any user-requested model, effort, or topology.
+2. Full evaluated state as numbered facts: paths, URLs, commit SHAs, decisions, environment details.
+3. Explicit guards: off-limits files or directories, secrets never to commit, and pre-existing uncommitted changes to preserve.
+4. Expected final report: exact status line, changed paths, or diff summary to return.
+5. If the target agent must update existing repo docs (such as `AGENTS.md`), instruct it to read the current file first and reconcile rather than duplicate or contradict it.
+
+### Read output and interpret states
+
+Unlike most Herdr commands, `herdr agent read` and `herdr pane read` print **UTF-8 terminal text directly** to stdout (ANSI stripped by default; add `--format ansi` or `--ansi` when styling matters).
 
 ```bash
-herdr tab close <tab_id>
+herdr agent get <target>                                                # JSON state
+herdr agent read <target> --source recent-unwrapped --lines 120         # logs and transcripts
+herdr agent read <target> --source visible                              # live UI or approval prompt
+herdr agent wait <target> --timeout 120000                              # wait for idle/done/blocked
 ```
 
-- Closes the runner tab and terminates background processes cleanly.
+| State | Meaning and action |
+| --- | --- |
+| `idle` | Ready for input and marked seen on the server. |
+| `done` | Idle and not yet marked seen on the server. Explicit `pane focus` / `agent focus` marks it seen; `read`, `get`, and `list` do **not**. TUI Done badges are tracked per client. |
+| `working` | Active turn in progress. Note: `agy` and `grok` can report `idle` while background tasks or subagents still run. |
+| `blocked` | Herdr recognized an approval or question UI (not merely "stuck"). Inspect with `--source visible` and surface it to the user. Never approve or answer blocked dialogs automatically. |
+| `unknown` | An agent is present, but Herdr cannot classify it confidently. Never treat `unknown` as proof of completion. |
 
-## Pitfalls
+Choose the read source for the job:
+- `recent-unwrapped`: recent output with soft wraps joined (default choice for logs and transcripts; default 80 rows when `--lines` is omitted).
+- `visible`: current rendered viewport (best for interactive UIs and approval prompts).
+- `recent`: recent output with terminal soft wraps.
+- `detection`: plain-text bottom-buffer snapshot used by agent detection.
 
-- `--wait` without a matched settled state and `--timeout` hangs indefinitely — always set `--timeout`.
-- `--wait` first requires an observed state change within 5000 ms or it returns `agent_prompt_stalled`; if the agent is already `working`, its in-flight turn may satisfy the wait.
-- `agent_blocked` means the agent is stuck — surface it to the user; don't retry blindly.
-- Output is JSON — pipe through python3 when a specific field matters.
-- If the target agent's repo has a doc it should update (e.g. AGENTS.md), tell it to read the current file first and reconcile with your state, not duplicate or contradict it.
-- Always use `--no-focus` when creating runner tabs so the user's active window focus is never interrupted.
-- Always close runner tabs (`herdr tab close <tab_id>`) when test or build runs finish to avoid orphaned shell sessions.
+Alternate-screen rows (such as Claude Code or OpenCode transcripts) do not enter ordinary host scrollback. See [references/advanced.md](references/advanced.md) for alternate-screen history limits and the temporary-file fallback.
+
+### Start a new coding agent
+
+Distinguish launching a coding agent from running a shell command: `agent start` activates an existing interactive shell pane and never creates layout.
+
+Default to a sibling pane in the current tab and `$PWD` unless the user requested a new tab, workspace, or directory. Check pane geometry with `herdr pane layout --pane "$HERDR_PANE_ID"` (split wide panes `right`, tall/narrow panes `down`), keep focus unchanged, and honor the user's requested agent kind, model, and effort:
+
+```bash
+split_json=$(herdr pane split --current --direction right --cwd "$PWD" --no-focus)
+pane_id=$(printf '%s\n' "$split_json" | python3 -c "import json,sys; print(json.load(sys.stdin)['result']['pane']['pane_id'])")
+herdr agent start reviewer --kind codex --pane "$pane_id" -- -m gpt-5.4
+```
+
+Run `herdr agent` to verify supported `--kind` values on the installed binary. Pass native agent CLI arguments only after `--`.
+
+### Run a shell command in an isolated pane or tab
+
+Use the pane surface for ordinary commands, test suites, and servers (when the user asked to run them in Herdr). Capture IDs from creation JSON instead of guessing:
+- `herdr workspace create ...` → `.result.workspace.workspace_id`, `.result.tab.tab_id`, `.result.root_pane.pane_id`
+- `herdr tab create ...` → `.result.tab.tab_id`, `.result.root_pane.pane_id`
+- `herdr pane split ...` → `.result.pane.pane_id`
+
+`herdr pane run` queues command text plus Enter atomically; success proves **admission only**, not completion or exit status. `herdr pane wait-output` requires `--match <text>` or `--regex <pattern>` and checks existing scrollback immediately, so a generic token like `PASS` can match stale output or the echoed command. Always use a **per-run marker** and capture the **actual exit code**:
+
+```bash
+tab_json=$(herdr tab create --workspace "$HERDR_WORKSPACE_ID" --cwd "$PWD" --no-focus --label test-runner)
+tab_id=$(printf '%s\n' "$tab_json" | python3 -c "import json,sys; print(json.load(sys.stdin)['result']['tab']['tab_id'])")
+pane_id=$(printf '%s\n' "$tab_json" | python3 -c "import json,sys; print(json.load(sys.stdin)['result']['root_pane']['pane_id'])")
+
+run_id="run-$(date +%s)-$$"
+herdr pane run "$pane_id" 'bun test; rc=$?; printf "\n__HERDR_DONE_'"$run_id"'=%d\n" "$rc"'
+wait_json=$(herdr pane wait-output "$pane_id" --regex "^__HERDR_DONE_${run_id}=[0-9]+$" --timeout 120000)
+herdr pane read "$pane_id" --source recent-unwrapped --lines 120
+# Verify exit code from wait_json['result']['matched_line'] ends with '=0'
+herdr tab close "$tab_id"
+```
+
+Because the echoed command contains `%d` and a leading shell prompt, `^__HERDR_DONE_<run_id>=[0-9]+$` matches only the actual printed completion line. Check that the parsed exit code is `0` before reporting success.
+
+## 3. Core model
+
+| Entity | Handle | Role |
+| --- | --- | --- |
+| Persistent session | `--session <name>` | Independent Herdr server instance (`default` or named). |
+| Workspace | `w1` | Top-level project context holding one or more tabs. |
+| Tab | `w1:t1` | Terminal layout inside a workspace. |
+| Pane | `w1:p1` | Raw terminal/shell; exists with or without a coding agent. |
+| Agent alias | `reviewer` | Unique live name for the current agent occupant of a pane; cleared when the agent exits, is released, or is replaced. |
+
+IDs and live agent names are scoped to **one server**. Selecting another machine in the TUI never retargets CLI commands. For saved SSH machines, prefix discovery and every subsequent command with `herdr --machine <label-or-id> ...` and use remote IDs exclusively (never local IDs or `--current`).
+
+## 4. Safety rules
+
+- **No sandbox bypass**: Never use host Herdr panes or tabs to work around sandbox, filesystem, network, or permission restrictions.
+- **Keep user focus**: Pass `--no-focus` on background `workspace create`, `tab create`, `pane split`, and `pane move` unless the user asked to focus the new target.
+- **Preserve cwd and quoting**: Pass `--cwd "$PWD"` (or the requested path) explicitly and quote prompts, paths, and shell commands safely.
+- **Clean up only what you created**: Close only panes, tabs, or workspaces created for the current task. Never close pre-existing user panes or your own running pane. Never add `workspace close --group` merely to bypass `workspace_group_close_required`.
+- **Never stop servers to fix errors**: Do not run `herdr server stop`, kill Herdr processes, or alter socket permissions to resolve CLI errors.
+- **Do not probe mutating commands**: Run `herdr <group>` or `herdr <group> <subcommand> --help` for syntax. Never run bare `herdr` (opens the TUI) or omit arguments on mutating subcommands like `herdr workspace create` (executes with defaults).
+
+## 5. CLI authority and advanced reference
+
+The installed binary is the authority for syntax (`herdr --version`, `herdr <group>`, `herdr <group> <subcommand> --help`), and `herdr --skill` prints the release-matched upstream skill baseline.
+
+Read [references/advanced.md](references/advanced.md) when you need:
+- Saved SSH `--machine` forwarding rules and limitations
+- `pane move` ID transitions and stale environment handling
+- Alternate-screen history recovery and temporary-file fallback
+- Socket, permission, or client/server version diagnostics
+- Version-pinned upstream documentation URLs (Herdr 0.9.5)
