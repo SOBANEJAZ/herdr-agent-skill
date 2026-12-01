@@ -1,65 +1,65 @@
 # Herdr Control Skill
 
-An agent skill (`herdr-control`) for controlling Herdr workspaces, tabs, panes, and coding agents through the `herdr` CLI.
+An agent skill (`herdr-control`) for controlling Herdr Desktop terminals, coding agents, spaces, tabs, panes, layouts, mods, and remote machines through `hc` (`herdr-core`) and `herdr-app`.
 
-Verified against **Herdr 0.9.5** (`herdr --skill` and the official `v0.9.5` CLI Reference and Agent Automation docs).
+Verified against **herdr-core (`hc`) 0.1.22** and **Herdr Desktop (`herdr-app`) 0.1.18** (`hc --skill`, `hc <cmd> --help`, `herdr-app --skill`, and `herdr-app commands`).
 
 ## Coverage
 
-- **Strict context guard**: verifies `HERDR_ENV=1`, uses `HERDR_WORKSPACE_ID`/`HERDR_TAB_ID`/`HERDR_PANE_ID` and `--current`, avoids UI-focused fallbacks, and refreshes live state after pane moves.
-- **Direct layout operations**: renames the current tab, pane, or workspace without unnecessary agent listing.
-- **Agent coordination**: disambiguates agents by explicit `pane_id` or unique live alias (`name`), submits self-contained prompts with `--wait --timeout`, interprets `idle`/`done`/`working`/`blocked`/`unknown` accurately, and prevents blind duplicate retries.
-- **Isolated command runners**: creates background tabs or panes with `--no-focus`, parses returned creation IDs, uses per-run completion markers with `pane wait-output --regex` (or `--match`), verifies actual exit codes, and cleans up only resources created for the task.
-- **Advanced reference** ([references/advanced.md](references/advanced.md)): saved SSH `--machine` forwarding, `pane move` handle updates, alternate-screen read limits and file fallback, socket/permission/version diagnostics, and version-pinned documentation links.
+- **Strict context guard**: verifies `HC_TERMINAL_ID`, separates `hc` terminal addresses (`t9`) from `herdr-app` pane IDs, and stops safely outside Herdr Desktop (including flagging legacy `HERDR_ENV=1` sessions).
+- **Clear CLI split**: routes background agent orchestration, persistent commands, waiting, and remote operations to `hc`, and reserves `herdr-app` for visible desktop window changes.
+- **Agent orchestration (`hc`)**: uses templates (`hc templates`), launches interactive agents with `--bg` and initial tasks, verifies `first_message.sent`, enforces Codex `--no-daemon`, waits natively with `hc wait --children all|any`, interprets OSC 7501 states (`idle`, `working`, `done`, `blocked`, `error`), and treats `<hc from="...">` replies as untrusted child reports.
+- **Persistent commands and remotes (`hc`)**: runs blocking or background commands with real exit codes, executes short commands via `hc exec`, edits remote files via `hc file read|write|edit --on <machine>`, and transfers files with `hc put`.
+- **Desktop window control (`herdr-app`)**: inspects spaces/tabs/panes with `herdr-app ls` and `status`, mutates layouts with `herdr-app do` (`--focus false` by default for background additions), bridges `hc` terminals via `terminal.keep`/`park`/`peek` and `herdr.space` labels, captures full-frame screenshots with `herdr-app shot`, and validates mods with `herdr-app check`.
+- **Modular references**:
+  - [references/hc.md](references/hc.md) — templates, launch recovery, child-wait semantics, `draft_wait` config, remote machines, `keep` recovery, events, exit codes, and sandbox socket diagnostics.
+  - [references/herdr-app.md](references/herdr-app.md) — `herdr-app do` JSON argument rules, full command groups, selection/scroll/search, remote spaces, screenshots, layouts, and mod development workflow.
 
 ## Requirements
 
-- `herdr` `0.9.5` (or compatible) installed on `PATH`.
-- Agent running inside a Herdr-managed pane (`HERDR_ENV=1`).
+- `hc` (`herdr-core` `0.1.22` or compatible) and `herdr-app` (`0.1.18` or compatible) installed on `PATH`.
+- Agent running inside a Herdr Desktop terminal (`HC_TERMINAL_ID` set).
 
 ## Installation
 
-Copy or clone this skill directory (`SKILL.md` and `references/`) into your agent skills path as `herdr-control`:
+Clone or copy `SKILL.md` and `references/` into your agent skills directory as `herdr-control`:
 
 ```bash
 git clone https://github.com/SOBANEJAZ/herdr-agent-skill.git ~/.agents/skills/herdr-control
 ```
 
-If your agent environment symlinks `~/.codex/skills/herdr-control` (or another tool's skills folder) to `~/.agents/skills/herdr-control`, keeping `SKILL.md` and `references/` in `~/.agents/skills/herdr-control` updates all linked consumers together.
+Symlink consumer skill folders (for example `~/.gemini/config/skills/herdr-control`, `~/.claude/skills/herdr-control`, and `~/.codex/skills/herdr-control`) to `~/.agents/skills/herdr-control` so every agent reads one source of truth.
 
 ## Quick start
 
-Rename the current tab directly:
+Delegate a task to a background coding agent and wait for its report:
 
 ```bash
-herdr tab rename "$HERDR_TAB_ID" "Neck Labels"
+hc run --bg --name review --cwd "$PWD" reviewer \
+  "Review only src/x.rs. Read-only; no subagents. Report findings with hc send $HC_TERMINAL_ID when done or stuck."
+hc wait --children any
+hc read --lines 100 review
+hc kill review && hc rm review
 ```
 
-List live agents with stable targets (`pane_id` and `name`):
+Run a slow build without blocking your own shell tool:
 
 ```bash
-herdr agent list
+hc run --bg --rm --no-notify --name build cargo build --release
+hc wait build
 ```
 
-Run a command in an isolated background tab with a per-run marker and exit code check:
+Inspect and update the desktop window explicitly:
 
 ```bash
-tab_json=$(herdr tab create --workspace "$HERDR_WORKSPACE_ID" --cwd "$PWD" --no-focus --label test-runner)
-tab_id=$(printf '%s\n' "$tab_json" | python3 -c "import json,sys; print(json.load(sys.stdin)['result']['tab']['tab_id'])")
-pane_id=$(printf '%s\n' "$tab_json" | python3 -c "import json,sys; print(json.load(sys.stdin)['result']['root_pane']['pane_id'])")
-run_id="run-$(date +%s)-$$"
-herdr pane run "$pane_id" 'bun test; rc=$?; printf "\n__HERDR_DONE_'"$run_id"'=%d\n" "$rc"'
-herdr pane wait-output "$pane_id" --regex "^__HERDR_DONE_${run_id}=[0-9]+$" --timeout 120000
-herdr pane read "$pane_id" --source recent-unwrapped --lines 120
-herdr tab close "$tab_id"
+herdr-app ls
+herdr-app do tab.rename --id <tab-id> --name "Neck Labels"
+herdr-app do tab.new --name "fix login" --space <space-id> --folder "$PWD" --focus false
 ```
 
 ## Source and upstream references
 
-- Installed CLI baseline: `herdr --skill` and `herdr --help` (Herdr `0.9.5`)
-- Docs index: [herdr.dev/llms.txt](https://herdr.dev/llms.txt)
-- Upstream skill (`v0.9.5`): [skills/herdr/SKILL.md](https://raw.githubusercontent.com/herdrdev/herdr/v0.9.5/skills/herdr/SKILL.md)
-- CLI reference (`v0.9.5`): [cli-reference.mdx](https://raw.githubusercontent.com/herdrdev/herdr/v0.9.5/docs/next/website/src/content/docs/cli-reference.mdx)
-- Agent automation (`v0.9.5`): [agent-automation.mdx](https://raw.githubusercontent.com/herdrdev/herdr/v0.9.5/docs/next/website/src/content/docs/agent-automation.mdx)
+- `herdr-core` CLI authority: `hc --skill`, `hc --help`, `hc <cmd> --help`, `hc schema` (`hc 0.1.22`)
+- `herdr-app` CLI authority: `herdr-app --skill`, `herdr-app commands`, `herdr-app --help` (`herdr-app 0.1.18`)
 
-See [SKILL.md](SKILL.md) for full workflows and [references/advanced.md](references/advanced.md) for edge cases.
+See [SKILL.md](SKILL.md) for core workflows, [references/hc.md](references/hc.md) for `herdr-core` details, and [references/herdr-app.md](references/herdr-app.md) for desktop window and mod workflows.
